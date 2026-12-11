@@ -12,7 +12,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Extract zip
-        run: unzip -q WeaponMaster2.0.zip -d extracted
+        run: |
+          ZIP=$(ls *.zip | head -n 1)
+          echo "Memakai: $ZIP"
+          unzip -q "$ZIP" -d extracted
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
