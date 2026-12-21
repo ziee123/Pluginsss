@@ -1,0 +1,446 @@
+diff --git a/src/_legacy/_shared/ru/vidtu/ias/account/Account.java b/src/_legacy/_shared/ru/vidtu/ias/account/Account.java
+index 38933e0..2c211eb 100644
+--- a/src/_legacy/_shared/ru/vidtu/ias/account/Account.java
++++ b/src/_legacy/_shared/ru/vidtu/ias/account/Account.java
+@@ -149,6 +149,7 @@ public sealed interface Account permits OfflineAccount, MicrosoftAccount {
+         return switch (type) {
+             case "ias:offline_v1" -> OfflineAccount.readV1(in);
+             case "ias:offline_v2" -> OfflineAccount.readV2(in);
++            case "ias:offline_v3" -> OfflineAccount.readV3(in);
+             case "ias:microsoft_v1" -> MicrosoftAccount.read(in);
+             default -> throw new IllegalArgumentException("Unknown account type: " + type);
+         };
+diff --git a/src/_legacy/_shared/ru/vidtu/ias/account/OfflineAccount.java b/src/_legacy/_shared/ru/vidtu/ias/account/OfflineAccount.java
+index a54f01b..6c958bb 100644
+--- a/src/_legacy/_shared/ru/vidtu/ias/account/OfflineAccount.java
++++ b/src/_legacy/_shared/ru/vidtu/ias/account/OfflineAccount.java
+@@ -28,7 +28,6 @@ import ru.vidtu.ias.auth.handlers.LoginHandler;
+ import java.io.DataInput;
+ import java.io.DataOutput;
+ import java.io.IOException;
+-import java.nio.charset.StandardCharsets;
+ import java.util.Objects;
+ import java.util.UUID;
+ 
+@@ -57,15 +56,27 @@ public final class OfflineAccount implements Account {
+     private final UUID skin;
+ 
+     /**
+-     * Creates a new offline account.
++     * Creates a new offline account with the conventional offline UUID.
+      *
+      * @param name Offline account name
+      * @param skin Skin to use, {@code null} if none
+      */
+     @Contract(pure = true)
+     public OfflineAccount(@NotNull String name, @Nullable UUID skin) {
++        this(name, uuid(name), skin);
++    }
++
++    /**
++     * Creates a new offline account with a custom UUID.
++     *
++     * @param name Offline account name
++     * @param uuid Offline account UUID
++     * @param skin Skin to use, {@code null} if none
++     */
++    @Contract(pure = true)
++    public OfflineAccount(@NotNull String name, @NotNull UUID uuid, @Nullable UUID skin) {
+         this.name = name;
+-        this.uuid = uuid(name);
++        this.uuid = uuid;
+         this.skin = skin;
+     }
+ 
+@@ -87,7 +98,7 @@ public final class OfflineAccount implements Account {
+     @Override
+     @NotNull
+     public String type() {
+-        return "ias:offline_v2";
++        return "ias:offline_v3";
+     }
+ 
+     @Contract(pure = true)
+@@ -134,6 +145,10 @@ public final class OfflineAccount implements Account {
+         // Write the name.
+         out.writeUTF(this.name);
+ 
++        // Write the UUID.
++        out.writeLong(this.uuid.getMostSignificantBits());
++        out.writeLong(this.uuid.getLeastSignificantBits());
++
+         // Write the skin.
+         if (this.skin != null) {
+             out.writeBoolean(true);
+@@ -149,13 +164,13 @@ public final class OfflineAccount implements Account {
+     public boolean equals(@Nullable Object obj) {
+         if (this == obj) return true;
+         if (!(obj instanceof OfflineAccount that)) return false;
+-        return Objects.equals(this.name, that.name);
++        return Objects.equals(this.name, that.name) && Objects.equals(this.uuid, that.uuid);
+     }
+ 
+     @Contract(pure = true)
+     @Override
+     public int hashCode() {
+-        return Objects.hashCode(this.name);
++        return Objects.hash(this.name, this.uuid);
+     }
+ 
+     @Contract(pure = true)
+@@ -205,6 +220,29 @@ public final class OfflineAccount implements Account {
+         return new OfflineAccount(name, skin);
+     }
+ 
++    /**
++     * Reads the account (version 3) from the input.
++     *
++     * @param in Target input
++     * @return Read account
++     * @throws IOException On I/O error
++     */
++    @CheckReturnValue
++    @NotNull
++    public static OfflineAccount readV3(DataInput in) throws IOException {
++        // Read the name.
++        String name = in.readUTF();
++
++        // Read the UUID.
++        UUID uuid = new UUID(in.readLong(), in.readLong());
++
++        // Read the skin, if any.
++        UUID skin = in.readBoolean() ? new UUID(in.readLong(), in.readLong()) : null;
++
++        // Create and return.
++        return new OfflineAccount(name, uuid, skin);
++    }
++
+     /**
+      * Creates a conventional offline UUID from name.
+      *
+@@ -214,6 +252,6 @@ public final class OfflineAccount implements Account {
+     @Contract(pure = true)
+     @NotNull
+     public static UUID uuid(String name) {
+-        return UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));
++        return OfflineUuid.derive(name);
+     }
+ }
+diff --git a/src/_legacy/_shared/ru/vidtu/ias/account/OfflineUuid.java b/src/_legacy/_shared/ru/vidtu/ias/account/OfflineUuid.java
+new file mode 100644
+index 0000000..6b8aca1
+--- /dev/null
++++ b/src/_legacy/_shared/ru/vidtu/ias/account/OfflineUuid.java
+@@ -0,0 +1,85 @@
++/*
++ * In-Game Account Switcher is a mod for Minecraft that allows you to change your logged in account in-game, without restarting Minecraft.
++ * Copyright (C) 2015-2022 The_Fireplace
++ * Copyright (C) 2021-2026 VidTu
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU Lesser General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>
++ */
++
++package ru.vidtu.ias.account;
++
++import org.jetbrains.annotations.NotNull;
++import org.jetbrains.annotations.Nullable;
++
++import java.nio.charset.StandardCharsets;
++import java.util.UUID;
++import java.util.regex.Pattern;
++
++/**
++ * Helpers for offline account UUIDs.
++ *
++ * @author VidTu
++ */
++public final class OfflineUuid {
++    /**
++     * Pattern for UUIDs with dashes.
++     */
++    private static final Pattern DASHED = Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
++
++    /**
++     * Pattern for UUIDs without dashes.
++     */
++    private static final Pattern PLAIN = Pattern.compile("[0-9a-fA-F]{32}");
++
++    private OfflineUuid() {
++        throw new AssertionError("No instances.");
++    }
++
++    /**
++     * Creates a conventional offline UUID from name.
++     *
++     * @param name Target name
++     * @return Created conventional offline UUID
++     */
++    @NotNull
++    public static UUID derive(@NotNull String name) {
++        return UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));
++    }
++
++    /**
++     * Creates a random UUID.
++     *
++     * @return Random UUID
++     */
++    @NotNull
++    public static UUID random() {
++        return UUID.randomUUID();
++    }
++
++    /**
++     * Parses a UUID with or without dashes. Surrounding whitespace is ignored.
++     *
++     * @param input Text to parse
++     * @return Parsed UUID, or {@code null} if the text is not a UUID
++     */
++    @Nullable
++    public static UUID parse(@NotNull String input) {
++        String s = input.strip();
++        if (DASHED.matcher(s).matches()) return UUID.fromString(s);
++        if (PLAIN.matcher(s).matches()) {
++            return new UUID(Long.parseUnsignedLong(s.substring(0, 16), 16), Long.parseUnsignedLong(s.substring(16), 16));
++        }
++        return null;
++    }
++}
+diff --git a/src/main/java/ru/vidtu/ias/screen/AccountList.java b/src/main/java/ru/vidtu/ias/screen/AccountList.java
+index d8e8584..698625d 100644
+--- a/src/main/java/ru/vidtu/ias/screen/AccountList.java
++++ b/src/main/java/ru/vidtu/ias/screen/AccountList.java
+@@ -174,7 +174,8 @@ final class AccountList extends ObjectSelectionList<AccountEntry> {
+ 
+         // Login offline.
+         String name = account.name();
+-        LoginData data = new LoginData(name, OfflineAccount.uuid(name), "ias:offline", false);
++        UUID uuid = account instanceof OfflineAccount offline ? offline.uuid() : OfflineAccount.uuid(name);
++        LoginData data = new LoginData(name, uuid, "ias:offline", false);
+         login.success(data, false);
+         if (onComplete != null) onComplete.run();
+     }
+diff --git a/src/main/java/ru/vidtu/ias/screen/OfflinePopupScreen.java b/src/main/java/ru/vidtu/ias/screen/OfflinePopupScreen.java
+index 99681b0..ee5640c 100644
+--- a/src/main/java/ru/vidtu/ias/screen/OfflinePopupScreen.java
++++ b/src/main/java/ru/vidtu/ias/screen/OfflinePopupScreen.java
+@@ -32,6 +32,7 @@ import org.joml.Matrix3x2fStack;
+ import ru.vidtu.ias.platform.IInput;
+ import ru.vidtu.ias.account.Account;
+ import ru.vidtu.ias.account.OfflineAccount;
++import ru.vidtu.ias.account.OfflineUuid;
+ import ru.vidtu.ias.auth.microsoft.MSAuth;
+ import ru.vidtu.ias.config.IASConfig;
+ 
+@@ -66,6 +67,16 @@ public final class OfflinePopupScreen extends Screen {
+      */
+     private PopupButton done;
+ 
++    /**
++     * UUID box.
++     */
++    private PopupBox uuidBox;
++
++    /**
++     * Random UUID button.
++     */
++    private PopupButton randomButton;
++
+     /**
+      * Whether the account is already being added and UI should be locked.
+      */
+@@ -107,20 +118,32 @@ public final class OfflinePopupScreen extends Screen {
+         }
+         this.addRenderableWidget(this.name);
+ 
++        // Add UUID box.
++        this.uuidBox = new PopupBox(this.font, this.width / 2 - 75, this.height / 2 + 28, 96, 20, this.uuidBox, Component.translatable("ias.offline.uuid"), this::done, false);
++        this.uuidBox.setMaxLength(36);
++        this.uuidBox.setHint(Component.literal("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx").withStyle(ChatFormatting.DARK_GRAY));
++        this.addRenderableWidget(this.uuidBox);
++
++        // Add random button.
++        this.randomButton = new PopupButton(this.width / 2 + 23, this.height / 2 + 28, 52, 20,
++                Component.translatable("ias.offline.uuid.random"), btn -> this.randomUuid(), Supplier::get);
++        this.addRenderableWidget(this.randomButton);
++
+         // Add done button.
+-        this.done = new PopupButton(this.width / 2 - 75, this.height / 2 + 49 - 22, 74, 20,
++        this.done = new PopupButton(this.width / 2 - 75, this.height / 2 + 56, 74, 20,
+                 CommonComponents.GUI_DONE, btn -> this.done(), Supplier::get);
+         this.done.color(1.0F, 0.5F, 0.5F, true);
+         this.addRenderableWidget(this.done);
+ 
+         // Add cancel button.
+-        PopupButton button = new PopupButton(this.width / 2 + 1, this.height / 2 + 49 - 22, 74, 20,
++        PopupButton button = new PopupButton(this.width / 2 + 1, this.height / 2 + 56, 74, 20,
+                 CommonComponents.GUI_CANCEL, btn -> this.onClose(), Supplier::get);
+         button.color(1.0F, 1.0F, 1.0F, true);
+         this.addRenderableWidget(button);
+ 
+         // Update.
+         this.name.setResponder(value -> this.type(false));
++        this.uuidBox.setResponder(value -> this.type(false));
+         this.type(true);
+     }
+ 
+@@ -140,12 +163,15 @@ public final class OfflinePopupScreen extends Screen {
+ 
+         // Don't allow blank.
+         if (value.isBlank()) return;
++        // Resolve the UUID, or stop if it is invalid.
++        UUID id = this.chosenUuid(value);
++        if (id == null) return;
+ 
+         // Check for length.
+         int length = value.length();
+         if (length < 3 || length > 16) {
+             // Don't fetch skins for invalid names.
+-            this.handler.accept(new OfflineAccount(value, null));
++            this.handler.accept(new OfflineAccount(value, id, null));
+ 
+             // Don't process.
+             return;
+@@ -158,7 +184,7 @@ public final class OfflinePopupScreen extends Screen {
+             if (c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') continue;
+ 
+             // Don't fetch skins for invalid names.
+-            this.handler.accept(new OfflineAccount(value, null));
++            this.handler.accept(new OfflineAccount(value, id, null));
+ 
+             // Don't process.
+             return;
+@@ -169,7 +195,7 @@ public final class OfflinePopupScreen extends Screen {
+         this.type(false);
+         MSAuth.nameToMcp(value).whenCompleteAsync((profile, throwable) -> {
+             UUID skin = profile != null ? profile.uuid() : null;
+-            this.handler.accept(new OfflineAccount(value, skin));
++            this.handler.accept(new OfflineAccount(value, id, skin));
+         }, this.minecraft);
+     }
+ 
+@@ -180,13 +206,15 @@ public final class OfflinePopupScreen extends Screen {
+      */
+     private void type(boolean instant) {
+         // Prevent NPE.
+-        if (this.done == null || this.name == null) return;
++        if (this.done == null || this.name == null || this.uuidBox == null || this.randomButton == null) return;
+ 
+         // Gray out if locked.
+         if (this.locked) {
+             // Disable button.
+             this.done.active = false;
+             this.name.active = false;
++            this.uuidBox.active = false;
++            this.randomButton.active = false;
+ 
+             // Tooltip.
+             this.done.setTooltip(null);
+@@ -201,6 +229,22 @@ public final class OfflinePopupScreen extends Screen {
+         // Get the name.
+         String value = this.name.getValue();
+         this.name.active = true;
++        this.uuidBox.active = true;
++        this.randomButton.active = true;
++
++        // Check the UUID, if any.
++        String uuidText = this.uuidBox.getValue();
++        if (!uuidText.isBlank() && OfflineUuid.parse(uuidText) == null) {
++            // Disable button.
++            this.done.active = false;
++            // Tooltip.
++            this.done.setTooltip(Tooltip.create(Component.translatable("ias.offline.uuid.invalid")));
++            this.done.setTooltipDelay(Duration.ZERO);
++            // Update color.
++            this.done.color(1.0F, 0.5F, 0.5F, instant);
++            // Don't process.
++            return;
++        }
+ 
+         // Don't allow blank.
+         if (value.isBlank()) {
+@@ -362,6 +406,14 @@ public final class OfflinePopupScreen extends Screen {
+             //?} else
+             /*graphics.drawCenteredString(this.font, this.name.getMessage(), this.width / 2, this.height / 2 - 10 - 5, 0xFF_FF_FF_FF);*/
+         }
++
++        // Render the UUID title.
++        if (this.uuidBox != null) {
++            //? if >=26.1 {
++            graphics.centeredText(this.font, this.uuidBox.getMessage(), this.width / 2, this.height / 2 + 17, 0xFF_FF_FF_FF);
++            //?} else
++            /*graphics.drawCenteredString(this.font, this.uuidBox.getMessage(), this.width / 2, this.height / 2 + 17, 0xFF_FF_FF_FF);*/
++        }
+     }
+ 
+     @Override
+@@ -393,9 +445,28 @@ public final class OfflinePopupScreen extends Screen {
+         // Render "form".
+         int centerX = this.width / 2;
+         int centerY = this.height / 2;
+-        graphics.fill(centerX - 80, centerY - 50, centerX + 80, centerY + 50, 0xF8_20_20_30);
++        graphics.fill(centerX - 80, centerY - 50, centerX + 80, centerY + 80, 0xF8_20_20_30);
+         graphics.fill(centerX - 79, centerY - 51, centerX + 79, centerY - 50, 0xF8_20_20_30);
+-        graphics.fill(centerX - 79, centerY + 50, centerX + 79, centerY + 51, 0xF8_20_20_30);
++        graphics.fill(centerX - 79, centerY + 80, centerX + 79, centerY + 81, 0xF8_20_20_30);
++    }
++
++    /**
++     * Fills the UUID box with a random UUID.
++     */
++    private void randomUuid() {
++        this.uuidBox.setValue(OfflineUuid.random().toString());
++        this.type(false);
++    }
++
++    /**
++     * Resolves the UUID for the nick.
++     *
++     * @param nick Target nick
++     * @return Typed UUID, conventional one if the box is blank, or {@code null} if the typed UUID is invalid
++     */
++    private UUID chosenUuid(String nick) {
++        String typed = this.uuidBox.getValue();
++        return typed.isBlank() ? OfflineUuid.derive(nick) : OfflineUuid.parse(typed);
+     }
+ 
+     @Override
+diff --git a/src/main/resources/assets/ias/lang/en_us.json b/src/main/resources/assets/ias/lang/en_us.json
+index c947c9f..70d0852 100644
+--- a/src/main/resources/assets/ias/lang/en_us.json
++++ b/src/main/resources/assets/ias/lang/en_us.json
+@@ -134,5 +134,8 @@
+   "modmenu.descriptionTranslation.ias": "Allows you to change which account you are signed in to in-game without restarting Minecraft.",
+   "modmenu.summaryTranslation.ias": "Allows you to change your account in-game.",
+   "fml.menu.mods.info.description.ias": "Allows you to change which account you are signed in to in-game without restarting Minecraft.",
+-  "neoforge.screen.mods.info.description.ias": "Allows you to change which account you are signed in to in-game without restarting Minecraft."
++  "neoforge.screen.mods.info.description.ias": "Allows you to change which account you are signed in to in-game without restarting Minecraft.",
++  "ias.offline.uuid": "UUID (optional)",
++  "ias.offline.uuid.random": "Random",
++  "ias.offline.uuid.invalid": "Invalid UUID. Use 32 hex digits, with or without dashes, or leave empty."
+ }
+diff --git a/src/main/resources/assets/ias/lang/ru_ru.json b/src/main/resources/assets/ias/lang/ru_ru.json
+index cba1ca1..b002d7c 100644
+--- a/src/main/resources/assets/ias/lang/ru_ru.json
++++ b/src/main/resources/assets/ias/lang/ru_ru.json
+@@ -132,5 +132,8 @@
+   "modmenu.descriptionTranslation.ias": "Позволяет менять используемый аккаунт в игре без перезапуска Minecraft.",
+   "modmenu.summaryTranslation.ias": "Позволяет менять аккаунт в игре.",
+   "fml.menu.mods.info.description.ias": "Позволяет менять используемый аккаунт в игре без перезапуска Minecraft.",
+-  "neoforge.screen.mods.info.description.ias": "Позволяет менять используемый аккаунт в игре без перезапуска Minecraft."
++  "neoforge.screen.mods.info.description.ias": "Позволяет менять используемый аккаунт в игре без перезапуска Minecraft.",
++  "ias.offline.uuid": "UUID (необязательно)",
++  "ias.offline.uuid.random": "Случайный",
++  "ias.offline.uuid.invalid": "Неверный UUID. Нужны 32 шестнадцатеричных символа, с дефисами или без, или оставьте поле пустым."
+ }
