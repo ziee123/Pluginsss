@@ -2,7 +2,7 @@ name: Build IAS
 
 on:
   push:
-    branches: [ '!main' ]
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -15,51 +15,50 @@ jobs:
     env:
       GRADLE_OPTS: '-Dorg.gradle.java.installations.auto-download=false'
     steps:
-      - name: Checkout
+      - name: Checkout repo ini
         uses: actions/checkout@v4
 
-      - name: Extract zip (jika ada)
-        id: src
+      - name: Checkout source IAS
+        uses: actions/checkout@v4
+        with:
+          repository: The-Fireplace-Minecraft-Mods/In-Game-Account-Switcher
+          ref: 9.0.8
+          path: ias
+
+      - name: Apply patches (jika ada folder patches/)
         run: |
-          ZIP=$(ls *.zip 2>/dev/null | head -n 1)
-          if [ -z "$ZIP" ]; then
-            echo "Tidak ada zip, build dari source repo"
-            echo "root=." >> "$GITHUB_OUTPUT"
+          shopt -s nullglob
+          patches=(patches/*.patch)
+          if [ ${#patches[@]} -eq 0 ]; then
+            echo "Tidak ada patch, build IAS asli."
             exit 0
           fi
-          echo "Memakai: $ZIP"
-          rm -rf extracted
-          unzip -q "$ZIP" -d extracted
-          GRADLEW=$(find extracted -name gradlew -type f | head -n 1)
-          if [ -z "$GRADLEW" ]; then
-            echo "Zip tidak berisi proyek Gradle lengkap (gradlew tidak ditemukan)."
-            echo "Pakai zip hasil Download ZIP dari repo IAS, bukan source dekompilasi."
-            exit 1
-          fi
-          ROOT=$(dirname "$GRADLEW")
-          chmod +x "$ROOT/gradlew"
-          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+          for p in "${patches[@]}"; do
+            echo "Apply $p"
+            git -C ias apply "$GITHUB_WORKSPACE/$p"
+          done
 
-      - name: Setup JDK 21
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup JDK 25
+      - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '25'
-          cache: gradle
 
-      - name: Build
-        working-directory: ${{ steps.src.outputs.root }}
-        run: ./gradlew assemble
+      - name: Build IAS
+        working-directory: ias
+        run: |
+          chmod +x gradlew
+          ./gradlew assemble
 
       - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
           name: IAS
-          path: ${{ steps.src.outputs.root }}/build/libs/
+          path: ias/build/libs/
           if-no-files-found: error
