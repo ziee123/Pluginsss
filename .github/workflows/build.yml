@@ -1,63 +1,57 @@
-name: Build IAS
+name: Build Plugin
 
 on:
   push:
-    branches: [ main ]
   workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
-      - name: Checkout repo ini
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Checkout source IAS
-        uses: actions/checkout@v4
-        with:
-          repository: The-Fireplace-Minecraft-Mods/In-Game-Account-Switcher
-          ref: 9.0.8
-          path: ias
-
-      - name: Apply patches (jika ada folder patches/)
-        run: |
-          shopt -s nullglob
-          patches=(patches/*.patch)
-          if [ ${#patches[@]} -eq 0 ]; then
-            echo "Tidak ada patch, build IAS asli."
-            exit 0
-          fi
-          for p in "${patches[@]}"; do
-            echo "Apply $p"
-            git -C ias apply "$GITHUB_WORKSPACE/$p"
-          done
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: 21
 
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build IAS 1.21.11 Fabric
-        working-directory: ias
+      - name: Unzip semua zip
         run: |
-          chmod +x gradlew
-          ./gradlew "-Dru.vidtu.ias.only=1.21.11-fabric" "1.21.11-fabric:remapJar"
+          mkdir -p extracted output
+          find . -name "*.zip" -not -path "./extracted/*" | while read zip; do
+            echo "Unzip: $zip"
+            unzip -o "$zip" -d "extracted/$(basename "$zip" .zip)"
+          done
+          # kalau nggak ada zip, pakai source yang ada di repo langsung
+          if [ -z "$(ls -A extracted)" ]; then
+            cp -r . extracted/repo || true
+          fi
 
-      - name: Daftar jar hasil build
-        if: always()
-        run: find ias -path '*/build/libs/*.jar' || true
+      - name: Build semua project
+        run: |
+          find extracted -name "pom.xml" -o -name "build.gradle" -o -name "build.gradle.kts" | while read file; do
+            dir=$(dirname "$file")
+            echo "=== Build di $dir ==="
+            cd "$GITHUB_WORKSPACE/$dir"
+            if [ -f "pom.xml" ]; then
+              mvn -B clean package -DskipTests
+            elif [ -f "gradlew" ]; then
+              chmod +x gradlew
+              ./gradlew build -x test
+            else
+              gradle build -x test
+            fi
+            cd "$GITHUB_WORKSPACE"
+          done
 
-      - name: Upload JAR
-        uses: actions/upload-artifact@v4
+      - name: Kumpulin jar
+        run: |
+          find extracted -path "*/target/*.jar" -o -path "*/build/libs/*.jar" | grep -v -E "sources|javadoc|original-" | while read jar; do
+            cp "$jar" output/
+          done
+          ls -lh output
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: IAS-1.21.11-fabric
-          path: ias/**/build/libs/*.jar
-          if-no-files-found: error
+          name: plugin-jar
+          path: output/*.jar
